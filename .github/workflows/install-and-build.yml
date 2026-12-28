@@ -1,0 +1,129 @@
+name: Install Prison Break and Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  install-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find uploaded ZIP
+        id: zip
+        shell: bash
+        run: |
+          ZIP_FILE=$(find . -maxdepth 2 -type f -iname "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "No ZIP archive found in repository."
+            exit 1
+          fi
+
+          echo "Found: $ZIP_FILE"
+          echo "zip_file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Extract Godot project
+        shell: bash
+        run: |
+          mkdir -p extracted
+
+          unzip -o "${{ steps.zip.outputs.zip_file }}" -d extracted
+
+          PROJECT_FILE=$(find extracted -name project.godot -type f | head -n 1)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "project.godot was not found in the ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+
+          echo "Godot project found at: $PROJECT_DIR"
+
+          # Copy all files, including hidden files and folders.
+          cp -a "$PROJECT_DIR"/. .
+
+          # Confirm required project structure.
+          test -f project.godot
+          test -f scenes/main.tscn
+          test -f scripts/game.gd
+          test -f scripts/runner.gd
+          test -f scripts/guard.gd
+
+      - name: Commit extracted project
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Install Prison Break Godot project"
+          else
+            echo "Project files already installed."
+          fi
+
+      - name: Install Godot
+        uses: chickensoft-games/setup-godot@v1
+        with:
+          version: 4.3.0
+          use-dotnet: false
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platform-tools" \
+                     "platforms;android-34" \
+                     "build-tools;34.0.0"
+
+      - name: Install Godot export templates
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates/4.3.0.stable
+
+          wget -q \
+            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
+            -O /tmp/templates.tpz
+
+          unzip -q /tmp/templates.tpz -d /tmp/godot-templates
+
+          cp -R /tmp/godot-templates/templates/. \
+            ~/.local/share/godot/export_templates/4.3.0.stable/
+
+      - name: Import Godot project
+        run: |
+          godot --headless --editor --path . --quit
+
+      - name: Verify Android export preset
+        run: |
+          grep -q 'name="Android"' export_presets.cfg
+
+      - name: Build Android APK
+        run: |
+          mkdir -p build
+
+          godot --headless \
+            --path . \
+            --export-debug Android \
+            build/PrisonBreak-debug.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrisonBreak-Android-APK
+          path: build/PrisonBreak-debug.apk
+          if-no-files-found: error
+          retention-days: 14
