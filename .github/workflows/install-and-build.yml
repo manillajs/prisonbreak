@@ -1,4 +1,4 @@
-name: Install Prison Break and Build Android APK
+name: Install and Build Prison Break
 
 on:
   workflow_dispatch:
@@ -10,115 +10,139 @@ permissions:
   contents: write
 
 jobs:
-  install-and-build:
-    runs-on: ubuntu-latest
+  build:
+    name: Install project and build Android APK
+    runs-on: ubuntu-24.04
+
+    env:
+      GODOT_VERSION: 4.3
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Find uploaded ZIP
         id: zip
         shell: bash
         run: |
-          ZIP_FILE=$(find . -maxdepth 2 -type f -iname "*.zip" | head -n 1)
-
+          set -euo pipefail
+          ZIP_FILE="$(find . -maxdepth 2 -type f -iname '*.zip' -not -path './.git/*' | head -n 1)"
           if [ -z "$ZIP_FILE" ]; then
-            echo "No ZIP archive found in repository."
+            echo "No ZIP file was found in the repository root or one folder below it."
             exit 1
           fi
-
-          echo "Found: $ZIP_FILE"
+          echo "Using archive: $ZIP_FILE"
           echo "zip_file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
 
       - name: Extract Godot project
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p extracted
+          unzip -oq "${{ steps.zip.outputs.zip_file }}" -d extracted
 
-          unzip -o "${{ steps.zip.outputs.zip_file }}" -d extracted
-
-          PROJECT_FILE=$(find extracted -name project.godot -type f | head -n 1)
-
+          PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
           if [ -z "$PROJECT_FILE" ]; then
-            echo "project.godot was not found in the ZIP."
+            echo "The uploaded ZIP does not contain project.godot."
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PROJECT_FILE")
-
-          echo "Godot project found at: $PROJECT_DIR"
-
-          # Copy all files, including hidden files and folders.
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           cp -a "$PROJECT_DIR"/. .
+          test -f project.godot
 
-          # Confirm required project structure.
+          echo "Godot project extracted into repository root."
+          find . -maxdepth 2 -type f | sort | head -n 100
+
+      - name: Commit extracted project
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No extracted project changes to commit."
+          else
+            git commit -m "Install extracted Prison Break Godot project"
+            git push
+          fi
+
+      - name: Install Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Godot 4.3
+        uses: chickensoft-games/setup-godot@v1
+        with:
+          version: 4.3.0
+          use-dotnet: false
+
+      - name: Prepare preinstalled Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "Android SDK directory not found: $ANDROID_HOME"
+            exit 1
+          fi
+
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Could not find sdkmanager under $ANDROID_HOME/cmdline-tools."
+            find "$ANDROID_HOME" -maxdepth 4 -type f -name sdkmanager -print || true
+            exit 1
+          fi
+
+          echo "Using SDK manager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME"             "platform-tools"             "platforms;android-34"             "build-tools;34.0.0"
+
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Install Godot Android export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
+          curl -L --fail --retry 3 "$TEMPLATE_URL" -o /tmp/godot-templates.tpz
+          mkdir -p /tmp/godot-templates
+          unzip -oq /tmp/godot-templates.tpz -d /tmp/godot-templates
+          cp -a /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          test -f "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk"
+
+      - name: Validate project files
+        shell: bash
+        run: |
+          set -euo pipefail
           test -f project.godot
           test -f scenes/main.tscn
           test -f scripts/game.gd
           test -f scripts/runner.gd
           test -f scripts/guard.gd
 
-      - name: Commit extracted project
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add -A
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Install Prison Break Godot project"
-          else
-            echo "Project files already installed."
-          fi
-
-      - name: Install Godot
-        uses: chickensoft-games/setup-godot@v1
-        with:
-          version: 4.3.0
-          use-dotnet: false
-
-      - name: Install Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager "platform-tools" \
-                     "platforms;android-34" \
-                     "build-tools;34.0.0"
-
-      - name: Install Godot export templates
-        run: |
-          mkdir -p ~/.local/share/godot/export_templates/4.3.0.stable
-
-          wget -q \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
-            -O /tmp/templates.tpz
-
-          unzip -q /tmp/templates.tpz -d /tmp/godot-templates
-
-          cp -R /tmp/godot-templates/templates/. \
-            ~/.local/share/godot/export_templates/4.3.0.stable/
-
       - name: Import Godot project
-        run: |
-          godot --headless --editor --path . --quit
+        run: godot --headless --editor --path . --import
 
       - name: Verify Android export preset
+        shell: bash
         run: |
+          set -euo pipefail
           grep -q 'name="Android"' export_presets.cfg
+          echo "Android export preset found."
 
       - name: Build Android APK
         run: |
           mkdir -p build
-
-          godot --headless \
-            --path . \
-            --export-debug Android \
-            build/PrisonBreak-debug.apk
+          godot --headless --path . --export-debug "Android" build/PrisonBreak-debug.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -126,4 +150,3 @@ jobs:
           name: PrisonBreak-Android-APK
           path: build/PrisonBreak-debug.apk
           if-no-files-found: error
-          retention-days: 14
