@@ -51,10 +51,10 @@ jobs:
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
           cp -a "$PROJECT_DIR"/. .
-          test -f project.godot
+          rm -rf extracted
 
-          echo "Godot project extracted into repository root."
-          find . -maxdepth 2 -type f | sort | head -n 100
+          test -f project.godot
+          echo "Project extracted. Temporary archive directory removed."
 
       - name: Install Java 17
         uses: actions/setup-java@v4
@@ -68,7 +68,7 @@ jobs:
           version: 4.3.0
           use-dotnet: false
 
-      - name: Prepare preinstalled Android SDK
+      - name: Prepare Android SDK and ADB
         shell: bash
         run: |
           set -euo pipefail
@@ -81,17 +81,40 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$SDKMANAGER" ]; then
             echo "Could not find sdkmanager under $ANDROID_HOME/cmdline-tools."
-            find "$ANDROID_HOME" -maxdepth 4 -type f -name sdkmanager -print || true
             exit 1
           fi
 
-          echo "Using SDK manager: $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
 
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME"             "platform-tools"             "platforms;android-34"             "build-tools;34.0.0"
+          if [ ! -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            echo "ADB was not installed at $ANDROID_HOME/platform-tools/adb"
+            exit 1
+          fi
+
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          "$ANDROID_HOME/platform-tools/adb" devices
 
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Configure Godot Android paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          config_version=5
+
+          [export]
+          android/android_sdk_path = "$ANDROID_HOME"
+          android/java_sdk_path = "$JAVA_HOME"
+          EOF
+          echo "Godot Android SDK and Java paths configured."
 
       - name: Install Godot Android export templates
         shell: bash
@@ -110,6 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f project.godot
+          test -f export_presets.cfg
           test -f scenes/main.tscn
           test -f scripts/game.gd
           test -f scripts/runner.gd
@@ -126,9 +150,13 @@ jobs:
           echo "Android export preset found."
 
       - name: Build Android APK
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build
+          adb start-server
           godot --headless --path . --export-debug "Android" build/PrisonBreak-debug.apk
+          test -s build/PrisonBreak-debug.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
