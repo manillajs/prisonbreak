@@ -154,6 +154,35 @@ jobs:
           echo "Configured Java: $JAVA_HOME"
           test -f "$HOME/.android/debug.keystore"
 
+      - name: Enable Android ETC2 and ASTC texture imports
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("project.godot")
+          content = path.read_text(encoding="utf-8")
+
+          setting = "textures/vram_compression/import_etc2_astc=true"
+          if setting not in content:
+              marker = "[rendering]"
+              if marker not in content:
+                  content += "\\n[rendering]\\n" + setting + "\\n"
+              else:
+                  content = content.replace(
+                      marker,
+                      marker + "\\n" + setting,
+                      1
+                  )
+              path.write_text(content, encoding="utf-8")
+
+          print("Android ETC2/ASTC texture import enabled.")
+          PY
+
+          grep -n "import_etc2_astc" project.godot
+
       - name: Verify Godot Android configuration
         shell: bash
         run: |
