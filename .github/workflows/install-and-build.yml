@@ -154,23 +154,72 @@ jobs:
           echo "Configured Java: $JAVA_HOME"
           test -f "$HOME/.android/debug.keystore"
 
+      - name: Verify Godot Android configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "=== Android SDK directories ==="
+          for item in platform-tools platforms/android-34 build-tools/34.0.0; do
+            if [ -d "$ANDROID_SDK_ROOT/$item" ]; then
+              echo "FOUND: $ANDROID_SDK_ROOT/$item"
+            else
+              echo "MISSING: $ANDROID_SDK_ROOT/$item"
+            fi
+          done
+
+          echo "=== Android export templates ==="
+          ls -lah "$HOME/.local/share/godot/export_templates/4.3.stable" || true
+
+          echo "=== Godot editor settings ==="
+          cat "$HOME/.config/godot/editor_settings-4.tres"
+
+          echo "=== Android preset ==="
+          cat export_presets.cfg
+
       - name: Import and validate Godot project
         shell: bash
         run: |
           set -euo pipefail
-          godot --headless --editor --path . --quit
+          mkdir -p build
+          godot --headless --editor --path . --quit --verbose 2>&1 | tee build/import.log
 
-      - name: Export debug APK
+      - name: Export debug APK with full diagnostics
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           mkdir -p build
-          godot --headless --path . \
-            --export-debug "Android" \
-            build/PrisonBreak-debug.apk
 
-          test -s build/PrisonBreak-debug.apk
+          set +e
+          godot --headless --verbose --path . \
+            --export-debug "Android" \
+            build/PrisonBreak-debug.apk 2>&1 | tee build/export.log
+          GODOT_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$GODOT_STATUS" -ne 0 ]; then
+            echo "Godot export failed with exit code $GODOT_STATUS."
+            echo "=== Relevant diagnostic lines ==="
+            grep -niE 'android|sdk|java|keystore|template|error|fail|missing|not found' build/export.log | tail -n 100 || true
+            exit "$GODOT_STATUS"
+          fi
+
+          if [ ! -s build/PrisonBreak-debug.apk ]; then
+            echo "Godot returned success but the APK is missing or empty."
+            exit 1
+          fi
+
           ls -lh build/PrisonBreak-debug.apk
+
+      - name: Upload export diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrisonBreak-export-diagnostics
+          path: |
+            build/import.log
+            build/export.log
+          if-no-files-found: warn
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
