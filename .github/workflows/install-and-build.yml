@@ -1,4 +1,5 @@
-name: Install project and build Android APK
+
+name: Repair and Build Prison Break APK
 
 on:
   workflow_dispatch:
@@ -11,95 +12,146 @@ permissions:
 
 jobs:
   build:
-    name: Build Prison Break APK
+    name: Repair Project and Build APK
     runs-on: ubuntu-latest
 
     env:
       GODOT_VERSION: "4.3"
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract Prison Break project ZIP
+      - name: Extract Prison Break project
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$(find . -maxdepth 2 -type f -iname 'PrisonBreak_Android_14Phase.zip' -print -quit)"
+          ZIP_FILE="PrisonBreak_Android_14Phase.zip"
 
-          if [ -z "$ZIP_FILE" ]; then
+          if [ ! -f "$ZIP_FILE" ]; then
             ZIP_FILE="$(find . -maxdepth 2 -type f -iname '*.zip' -print -quit)"
           fi
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "No project ZIP was found in the repository."
+          if [ -z "${ZIP_FILE:-}" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "Project ZIP not found."
             exit 1
           fi
 
-          echo "Using archive: $ZIP_FILE"
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_FILE="$(find extracted -type f -name project.godot -print -quit)"
+          PROJECT_FILE="$(find extracted -name project.godot -type f -print -quit)"
+
           if [ -z "$PROJECT_FILE" ]; then
-            echo "The ZIP does not contain project.godot."
+            echo "project.godot was not found in the ZIP."
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+
           cp -a "$PROJECT_DIR"/. .
           rm -rf extracted
 
           test -f project.godot
           test -f export_presets.cfg
-          test -f scenes/main.tscn
 
-      - name: Set up Java 17
+      - name: Repair Android texture import configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("project.godot")
+          content = path.read_text(encoding="utf-8")
+
+          # Repair literal escaped newlines from earlier patches.
+          content = content.replace(r"\n", "\n")
+
+          lines = content.splitlines()
+
+          setting = (
+              "textures/vram_compression/"
+              "import_etc2_astc=true"
+          )
+
+          if setting not in [line.strip() for line in lines]:
+              if "[rendering]" in lines:
+                  index = lines.index("[rendering]")
+                  lines.insert(index + 1, setting)
+              else:
+                  lines.extend([
+                      "",
+                      "[rendering]",
+                      setting
+                  ])
+
+          content = "\n".join(lines).rstrip() + "\n"
+          path.write_text(content, encoding="utf-8")
+
+          # Verify the resulting project configuration.
+          lines = path.read_text(
+              encoding="utf-8"
+          ).splitlines()
+
+          assert setting in [
+              line.strip() for line in lines
+          ], "ETC2/ASTC setting missing."
+
+          print("Project configuration repaired.")
+          print(setting)
+          PY
+
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Godot 4.3
+      - name: Install Godot 4.3
         uses: chickensoft-games/setup-godot@v1
         with:
           version: 4.3.0
           use-dotnet: false
 
-      - name: Prepare Android SDK
+      - name: Configure Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          SDK="$ANDROID_SDK_ROOT"
+
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
 
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
+            SDKMANAGER="$(find "$SDK/cmdline-tools" \
+              -type f -name sdkmanager -print -quit)"
           fi
 
-          if [ -z "${SDKMANAGER:-}" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "Android SDK command-line tools were not found."
-            find "$ANDROID_SDK_ROOT" -maxdepth 4 -type f -name sdkmanager -print || true
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found."
             exit 1
           fi
 
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$SDK" \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0"
 
-          echo "$ANDROID_SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
 
       - name: Create Android debug keystore
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p "$HOME/.android"
 
           keytool -genkeypair \
@@ -113,12 +165,13 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Install matching Godot Android export templates
+      - name: Install Godot Android export templates
         shell: bash
         run: |
           set -euo pipefail
 
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
+
           mkdir -p "$TEMPLATE_DIR"
 
           curl -L --fail \
@@ -126,133 +179,94 @@ jobs:
             -o /tmp/godot-templates.tpz
 
           mkdir -p /tmp/godot-templates
-          unzip -q /tmp/godot-templates.tpz -d /tmp/godot-templates
-          cp -a /tmp/godot-templates/templates/. "$TEMPLATE_DIR"/
+
+          unzip -q /tmp/godot-templates.tpz \
+            -d /tmp/godot-templates
+
+          cp -a /tmp/godot-templates/templates/. \
+            "$TEMPLATE_DIR"/
 
           test -f "$TEMPLATE_DIR/android_debug.apk"
-          test -f "$TEMPLATE_DIR/android_release.apk"
 
-      - name: Configure Godot Android editor settings
+      - name: Configure Godot Android paths
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p "$HOME/.config/godot"
 
-          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
-          EOF
-
-          echo "Configured Godot Android SDK: $ANDROID_SDK_ROOT"
-          echo "Configured Java: $JAVA_HOME"
-          test -f "$HOME/.android/debug.keystore"
-
-      - name: Enable Android ETC2 and ASTC texture imports
-        shell: bash
-        run: |
-          set -euo pipefail
-
           python3 - <<'PY'
+          import os
           from pathlib import Path
 
-          path = Path("project.godot")
-          content = path.read_text(encoding="utf-8")
+          sdk = os.environ["ANDROID_SDK_ROOT"]
+          java = os.environ["JAVA_HOME"]
+          keystore = str(
+              Path.home() / ".android" / "debug.keystore"
+          )
 
-          setting = "textures/vram_compression/import_etc2_astc=true"
-          if setting not in content:
-              marker = "[rendering]"
-              if marker not in content:
-                  content += "\\n[rendering]\\n" + setting + "\\n"
-              else:
-                  content = content.replace(
-                      marker,
-                      marker + "\\n" + setting,
-                      1
-                  )
-              path.write_text(content, encoding="utf-8")
+          settings = Path.home() / ".config/godot/editor_settings-4.tres"
 
-          print("Android ETC2/ASTC texture import enabled.")
+          settings.write_text(
+              '[gd_resource type="EditorSettings" format=3]\n\n'
+              '[resource]\n'
+              f'export/android/android_sdk_path = "{sdk}"\n'
+              f'export/android/java_sdk_path = "{java}"\n'
+              f'export/android/debug_keystore = "{keystore}"\n'
+              'export/android/debug_keystore_user = "androiddebugkey"\n'
+              'export/android/debug_keystore_pass = "android"\n',
+              encoding="utf-8"
+          )
+
+          print("Godot Android paths configured.")
           PY
 
-          grep -n "import_etc2_astc" project.godot
-
-      - name: Verify Godot Android configuration
+      - name: Import project
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "=== Android SDK directories ==="
-          for item in platform-tools platforms/android-34 build-tools/34.0.0; do
-            if [ -d "$ANDROID_SDK_ROOT/$item" ]; then
-              echo "FOUND: $ANDROID_SDK_ROOT/$item"
-            else
-              echo "MISSING: $ANDROID_SDK_ROOT/$item"
-            fi
-          done
-
-          echo "=== Android export templates ==="
-          ls -lah "$HOME/.local/share/godot/export_templates/4.3.stable" || true
-
-          echo "=== Godot editor settings ==="
-          cat "$HOME/.config/godot/editor_settings-4.tres"
-
-          echo "=== Android preset ==="
-          cat export_presets.cfg
-
-      - name: Import and validate Godot project
-        shell: bash
-        run: |
-          set -euo pipefail
           mkdir -p build
-          godot --headless --editor --path . --quit --verbose 2>&1 | tee build/import.log
 
-      - name: Export debug APK with full diagnostics
+          godot --headless --editor \
+            --path . --quit --verbose \
+            2>&1 | tee build/import.log
+
+      - name: Export Android APK
         shell: bash
         run: |
           set -uo pipefail
+
           mkdir -p build
 
-          set +e
           godot --headless --verbose --path . \
             --export-debug "Android" \
-            build/PrisonBreak-debug.apk 2>&1 | tee build/export.log
-          GODOT_STATUS=${PIPESTATUS[0]}
-          set -e
+            build/PrisonBreak-debug.apk \
+            2>&1 | tee build/export.log
 
-          if [ "$GODOT_STATUS" -ne 0 ]; then
-            echo "Godot export failed with exit code $GODOT_STATUS."
-            echo "=== Relevant diagnostic lines ==="
-            grep -niE 'android|sdk|java|keystore|template|error|fail|missing|not found' build/export.log | tail -n 100 || true
-            exit "$GODOT_STATUS"
+          STATUS=${PIPESTATUS[0]}
+
+          if [ "$STATUS" -ne 0 ]; then
+            echo "Godot Android export failed."
+            exit "$STATUS"
           fi
 
-          if [ ! -s build/PrisonBreak-debug.apk ]; then
-            echo "Godot returned success but the APK is missing or empty."
-            exit 1
-          fi
+          test -s build/PrisonBreak-debug.apk
 
           ls -lh build/PrisonBreak-debug.apk
 
-      - name: Upload export diagnostics
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrisonBreak-Android-APK
+          path: build/PrisonBreak-debug.apk
+          if-no-files-found: error
+
+      - name: Upload diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PrisonBreak-export-diagnostics
-          path: |
-            build/import.log
-            build/export.log
+          name: PrisonBreak-Build-Logs
+          path: build/*.log
           if-no-files-found: warn
-
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: PrisonBreak-Android-debug
-          path: build/PrisonBreak-debug.apk
-          if-no-files-found: error
